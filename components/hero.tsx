@@ -30,7 +30,7 @@ export function Hero() {
         animate={shouldReduceMotion ? undefined : "show"}
         className="max-w-4xl mx-auto px-6 pt-20 pb-16"
       >
-        <TerminalWindow title="ankit@portfolio — zsh">
+        <TerminalWindow title="ankitnegi-dev">
           <div className="grid md:grid-cols-[1fr_auto] items-center gap-6">
             <div>
               <motion.p

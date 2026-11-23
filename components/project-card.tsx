@@ -8,6 +8,8 @@ import {
   IconSword,
   IconMapPin,
   IconApps,
+  IconChalkboard,
+  IconShieldCheck,
   type Icon,
 } from "@tabler/icons-react";
 import type { Project } from "@/lib/projects";
@@ -17,6 +19,8 @@ const iconMap: Record<string, Icon> = {
   "file-search": IconFileSearch,
   sword: IconSword,
   "map-pin": IconMapPin,
+  chalkboard: IconChalkboard,
+  "shield-check": IconShieldCheck,
 };
 function formatDate(date: string) {
   const [year] = date.split("-");

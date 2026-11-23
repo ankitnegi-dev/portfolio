@@ -64,4 +64,28 @@ export const projects: Project[] = [
       github: "https://github.com/ankitnegi-dev/nearby-vibes",
     },
   },
+  {
+    slug: "inklan",
+    title: "InkLAN",
+    tagline: "LAN whiteboard with a server-authoritative sync engine over raw TCP",
+    date: "2026-11",
+    tech: ["Python", "TCP Sockets", "tkinter", "PyInstaller"],
+    icon: "chalkboard",
+    featured: false,
+    links: {
+      github: "https://github.com/ankitnegi-dev/WhiteBoard",
+    },
+  },
+  {
+    slug: "verinews",
+    title: "VeriNews",
+    tagline: "Evidence-based news claim verifier that abstains instead of guessing",
+    date: "2026-11",
+    tech: ["Python", "FastAPI", "spaCy", "Transformers"],
+    icon: "shield-check",
+    featured: false,
+    links: {
+      github: "https://github.com/ankitnegi-dev/VeriNews",
+    },
+  },
 ];

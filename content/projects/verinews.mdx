@@ -1,0 +1,39 @@
+---
+summary: A news claim verifier that retrieves live coverage, runs an NLI model over the evidence, and returns SUPPORTED, REFUTED, or UNVERIFIED, designed to abstain rather than guess.
+metrics:
+  - "Frozen at a git tag before a single held-out test run, with no tuning after seeing results"
+  - "1 wrong verdict out of 14 verdict-worthy claims on the held-out test split"
+  - "Refute gate adopted only after a pre-registered check on an unseen 20-claim set (wrong verdicts 3 to 0)"
+---
+
+## The problem
+
+Fact-checking tools tend to fail in the most damaging way: they pick a label with confidence and they're wrong. VeriNews starts from the opposite design goal. UNVERIFIED is a first-class verdict, and the system is built to abstain when the evidence isn't strong enough instead of guessing.
+
+## The pipeline
+
+Given a claim, **spaCy** extracts the entities and **NewsAPI and GNews** supply recent coverage, cached to disk so results can be replayed. **MiniLM** sentence embeddings rank the evidence, a pretrained **DeBERTa NLI** model labels each article as supporting, refuting, or neutral, and a hand-built credibility file weights sources by trust. A decision engine then returns a verdict with the evidence and an explanation behind it. It all runs behind a **FastAPI** service with a one-file web UI, in either live mode or a cache-only demo mode that replays stored evidence without calling any provider.
+
+## The decision rule
+
+The rule is deliberately conservative. SUPPORTED needs at least two relevant articles that agree, REFUTED needs at least three, one article never decides, and a conflict between sources gives UNVERIFIED. A neutral NLI result counts as no information rather than as weak evidence.
+
+## Evaluation discipline
+
+The system was frozen at the `v0.8-frozen` tag before a single run on the held-out test split, and no ranking, NLI, credibility, or decision code changed after seeing the results. On 20 test claims it reached 60% exact accuracy, a figure that includes correct abstentions, with 1 wrong verdict out of 14 claims that deserved one and a verdict on half of them. The eight mistakes break down as NLI too strict (4), retrieval miss (3), and one compound claim, each documented with its evidence.
+
+## Experiments that didn't make it
+
+Several ideas were tested and rejected, and the write-up keeps them. Passage-level NLI over full article text raised the wrong-verdict rate from 1 in 20 to 3 in 20, because look-alike numbers in the full text were read as contradictions, such as revenue figures refuting a net-profit claim. A claim-aware variant with guards was tested in every combination, and every version that found more correct verdicts also produced more wrong ones. On a 30-claim set, differences of one to three claims are within noise, and the README says so plainly.
+
+## The one change that was adopted
+
+The refuting-article gate: requiring at least three refuting articles instead of two. It was identified by analyzing claims already seen, so it was confirmed once on a third, unseen set of 20 claims under a rule written down beforehand (tagged `prereg-third`): adopt it only if wrong committed verdicts fall and correct verdicts drop by at most one. It passed, with wrong committed verdicts going from 3 to 0 and correct verdicts from 4 to 3 out of 15. The cost is real: across all 60 evaluation claims, the share receiving any verdict fell from 21 to 12. The earlier behavior stays available at the `v1.0` tag.
+
+## What it can't do
+
+It's a prototype, and the limitations are documented: English only, a small hand-built credibility list, free-tier news APIs with quotas and delay, and an NLI model that is strict on multi-fact claims and can mistake numbers about a different quantity for a contradiction. One informal finding stands out: short claims repeated across outlets get confirmed, while detail-rich claims usually don't, because confirmation needs at least two articles that state every detail.
+
+## What I'd build next
+
+Number and entity checking before accepting a contradiction targets a documented failure pattern: the NLI model reading numbers about a different quantity as a refutation. Past that, a stronger NLI model trained on number-sensitive data, fine-tuning on a labeled news-claim set, and retrieval that includes primary sources.

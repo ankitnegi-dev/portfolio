@@ -1,0 +1,37 @@
+---
+summary: A LAN whiteboard where one server owns the truth and every client converges on it, built directly on TCP sockets with roles, reconnection, and recovery.
+metrics:
+  - "Server-stamped sequence numbers with an operation log, snapshots, and gap-detection resync"
+  - "Token-based reconnect that replays missed operations or sends a fresh snapshot"
+  - "194 automated tests pass by default, 207 with slow tests enabled"
+---
+
+## The idea
+
+InkLAN is a multi-user whiteboard for a local network, built as a Computer Networks lab project. The interesting part isn't the drawing, it's the question underneath it: when several people edit one canvas at the same time, how does everyone end up looking at the same board? InkLAN answers with a single authoritative server and thin clients.
+
+## One server owns the truth
+
+Clients connect over **TCP**, and the server holds the room state: every shape, sticky note, chat message, and the ordered log of operations that produced them. TCP was a deliberate choice. The project needs reliable, ordered delivery, and rebuilding ordering and retransmission on UDP would add work with no benefit on a LAN. Messages use a simple frame: a 4-byte big-endian length prefix followed by UTF-8 JSON, capped at 1 MB.
+
+## Keeping every client in sync
+
+Every incoming message goes through the same pipeline: parse, validate, check the sender's role, dedupe by operation ID, lock the room, stamp the next **sequence number**, append to the log, apply to the board, and broadcast to everyone in the room. Because the server decides the order, two people acting at the same instant can't disagree about which came first.
+
+Drawing still feels instant because additive operations render locally right away and reconcile by operation ID when the server echoes them back. Destructive ones (delete, undo, redo, clear, edit, move) wait for the server's broadcast instead, so the sender and every other client apply them through exactly the same path.
+
+## Surviving disconnects
+
+Clients retry with backoff and reconnect using a session token plus the last sequence number they saw. The server answers with either the operations they missed or a full snapshot, and gap detection triggers a resync if anything arrives out of order. A disconnected user's name is reserved for a grace period (two minutes by default), so nobody else can take it while they reconnect.
+
+## Threads, roles, and trust
+
+The client keeps tkinter on a single UI thread: a separate network thread pushes messages into a queue, and the UI polls it with `root.after`. On the server, rooms have host, editor, and viewer roles, with all validation and permission checks done server-side. Room passwords use salted PBKDF2, session tokens come from `secrets.token_hex`, and both logins and operations are rate limited. Traffic is not encrypted, which was a conscious scope decision for a LAN tool and is listed as a limitation rather than hidden.
+
+## Testing and packaging
+
+The test suite covers framing, room logic, canvas sync, convergence, reconnect, end-to-end connection, UI smoke tests, and packaging. The app ships as standalone Windows executables built with PyInstaller, with helper scripts for the firewall rule and for launching the server and client.
+
+## What I'd build next
+
+Encryption is the obvious gap: wrapping the framing layer in TLS would close it. After that, version history is a good fit for an operation log that already records every change, and image insertion would round out the toolset. Linux builds are also still untested.

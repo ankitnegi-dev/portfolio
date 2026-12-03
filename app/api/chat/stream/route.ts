@@ -1,11 +1,9 @@
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { buildProxyHeaders, parseChatBody } from "@/lib/chat-proxy";
 
 export const maxDuration = 60;
 
 const RAG_API_URL = process.env.RAG_API_URL;
-
-type ChatMessage = { role: "user" | "assistant"; content: string };
-type ChatBody = { message?: string; history?: ChatMessage[]; page?: string };
 
 function sseError(message: string) {
   return new Response(
@@ -19,27 +17,63 @@ export async function POST(req: NextRequest) {
     return sseError("The assistant backend isn't configured yet.");
   }
 
-    let body: ChatBody;
+  let raw: unknown;
   try {
-    body = await req.json();
+    raw = await req.json();
   } catch {
-    return new Response("Invalid request body", { status: 400 });
+    return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
   }
 
-  if (!body.message || typeof body.message !== "string") {
-    return new Response("Missing 'message'", { status: 400 });
+  const parsed = parseChatBody(raw);
+  if (!parsed.ok) {
+    return NextResponse.json(
+      { error: parsed.error },
+      { status: parsed.status }
+    );
   }
 
   try {
     const upstream = await fetch(`${RAG_API_URL}/chat/stream`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-        message: body.message,
-        history: body.history ?? [],
-        page: body.page,
+      headers: buildProxyHeaders(req),
+      body: JSON.stringify({
+        message: parsed.body.message,
+        history: parsed.body.history,
+        page: parsed.body.page,
       }),
     });
+
+    if (!upstream.ok) {
+      if (upstream.status === 429) {
+        return NextResponse.json(
+          {
+            error:
+              "I'm getting a lot of questions right now - give it a minute and try again.",
+          },
+          {
+            status: 429,
+            headers: {
+              "Retry-After": upstream.headers.get("retry-after") ?? "60",
+            },
+          }
+        );
+      }
+
+      if (upstream.status === 401) {
+        return NextResponse.json(
+          {
+            error:
+              "The assistant is temporarily unavailable. Please try again later.",
+          },
+          { status: 401 }
+        );
+      }
+
+      return NextResponse.json(
+        { error: "The assistant hit an error. Try again in a moment." },
+        { status: upstream.status }
+      );
+    }
 
     if (!upstream.body) {
       return sseError("No stream received from the assistant backend.");

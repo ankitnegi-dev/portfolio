@@ -1,16 +1,21 @@
 import json
 import os
+import secrets
+import time
+from collections import defaultdict, deque
+from typing import Literal
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from context import build_system_prompt
 
 # Configuration
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY")
+PROXY_SECRET = os.environ.get("PROXY_SECRET")
 # Using openai/gpt-oss-20b for high speed and low latency; can also use openai/gpt-oss-120b or qwen/qwen3.6-27b
 GROQ_MODEL = os.environ.get("GROQ_MODEL", "openai/gpt-oss-20b")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
@@ -28,12 +33,12 @@ app.add_middleware(
 
 
 class ChatMessage(BaseModel):
-    role: str  # "user" | "assistant"
-    content: str
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=1000)
 
 
 class ChatRequest(BaseModel):
-    message: str
+    message: str = Field(max_length=500)
     history: list[ChatMessage] = []
     page: str | None = None
 
@@ -48,27 +53,49 @@ def _clean(text: str) -> str:
     return text
 
 
+# In-memory sliding-window rate limiter. Render's free tier runs a single
+# instance, so process memory is shared by every request. Counters reset when
+# the process restarts and are not shared across multiple workers/replicas.
+RATE_LIMIT_PER_MINUTE = 10
+RATE_LIMIT_PER_HOUR = 60
+RATE_LIMIT_GLOBAL_PER_HOUR = 300
+
+_ip_requests: dict[str, deque[float]] = defaultdict(deque)
+_global_requests: deque[float] = deque()
+
+
+def _prune(times: deque[float], window: float, now: float) -> None:
+    while times and now - times[0] >= window:
+        times.popleft()
+
+
+def _check_rate_limit(client_ip: str) -> int | None:
+    """Return Retry-After seconds when limited, else record and return None."""
+    now = time.monotonic()
+    per_ip = _ip_requests[client_ip]
+    _prune(per_ip, 3600, now)
+    _prune(_global_requests, 3600, now)
+
+    minute_count = sum(1 for t in per_ip if now - t < 60)
+    if minute_count >= RATE_LIMIT_PER_MINUTE:
+        oldest = next(t for t in per_ip if now - t < 60)
+        return max(1, int(60 - (now - oldest)) + 1)
+    if len(per_ip) >= RATE_LIMIT_PER_HOUR:
+        return max(1, int(3600 - (now - per_ip[0])) + 1)
+    if len(_global_requests) >= RATE_LIMIT_GLOBAL_PER_HOUR:
+        return max(1, int(3600 - (now - _global_requests[0])) + 1)
+
+    per_ip.append(now)
+    _global_requests.append(now)
+    return None
+
+
 @app.api_route("/health", methods=["GET", "HEAD"])
 def health():
     # accepts HEAD as well as GET - uptime monitors (UptimeRobot, Render's
     # own health checks, etc.) commonly send lightweight HEAD requests by
     # default, and a GET-only route would 405 on those
     return {"status": "ok"}
-
-
-@app.get("/models")
-async def list_models():
-    """Utility endpoint to verify what models are available on your key."""
-    if not GROQ_API_KEY:
-        raise HTTPException(
-            status_code=500, detail="GROQ_API_KEY is not configured."
-        )
-    async with httpx.AsyncClient(timeout=10) as client:
-        resp = await client.get(
-            "https://api.groq.com/openai/v1/models",
-            headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
-        )
-        return resp.json()
 
 
 async def _build_messages(req: ChatRequest) -> list[dict]:
@@ -80,14 +107,40 @@ async def _build_messages(req: ChatRequest) -> list[dict]:
     return messages
 
 
-@app.post("/chat", response_model=ChatResponse)
-async def chat(req: ChatRequest):
+async def chat_guard(
+    req: ChatRequest,
+    x_proxy_secret: str | None = Header(default=None),
+    x_client_ip: str | None = Header(default=None),
+) -> ChatRequest:
+    """Shared auth, rate limit and config checks for both chat routes."""
+    if (
+        not PROXY_SECRET
+        or not x_proxy_secret
+        or not secrets.compare_digest(
+            x_proxy_secret.encode("utf-8"), PROXY_SECRET.encode("utf-8")
+        )
+    ):
+        raise HTTPException(status_code=401, detail="Unauthorized.")
+
+    retry_after = _check_rate_limit(x_client_ip or "unknown")
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many requests.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
     if not GROQ_API_KEY:
         raise HTTPException(
             status_code=500,
             detail="GROQ_API_KEY is not configured on the server.",
         )
 
+    return req
+
+
+@app.post("/chat", response_model=ChatResponse)
+async def chat(req: ChatRequest = Depends(chat_guard)):
     messages = await _build_messages(req)
 
     payload = {
@@ -120,13 +173,7 @@ async def chat(req: ChatRequest):
 
 
 @app.post("/chat/stream")
-async def chat_stream(req: ChatRequest):
-    if not GROQ_API_KEY:
-        raise HTTPException(
-            status_code=500,
-            detail="GROQ_API_KEY is not configured on the server.",
-        )
-
+async def chat_stream(req: ChatRequest = Depends(chat_guard)):
     messages = await _build_messages(req)
 
     payload = {

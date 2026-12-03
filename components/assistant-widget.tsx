@@ -267,6 +267,22 @@ export function AssistantWidget() {
         }),
       });
 
+      if (!res.ok) {
+        let errorMessage =
+          "The assistant hit an error. Try again in a moment.";
+        try {
+          const data = (await res.json()) as { error?: string };
+          if (data.error) errorMessage = data.error;
+        } catch {
+          // keep the fallback message
+        }
+        setMessages((prev) => [
+          ...prev,
+          { role: "assistant", content: errorMessage },
+        ]);
+        return;
+      }
+
       if (!res.body) throw new Error("No response body");
 
       const reader = res.body.getReader();

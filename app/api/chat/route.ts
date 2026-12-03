@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
+import { buildProxyHeaders, parseChatBody } from "@/lib/chat-proxy";
 
 const RAG_API_URL = process.env.RAG_API_URL;
-
-type ChatMessage = { role: "user" | "assistant"; content: string };
 
 export async function POST(req: NextRequest) {
   if (!RAG_API_URL) {
@@ -15,28 +14,39 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  let body: { message?: string; history?: ChatMessage[] };
+  let raw: unknown;
   try {
-    body = await req.json();
+    raw = await req.json();
   } catch {
     return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
   }
 
-  if (!body.message || typeof body.message !== "string") {
-    return NextResponse.json({ error: "Missing 'message'" }, { status: 400 });
+  const parsed = parseChatBody(raw);
+  if (!parsed.ok) {
+    return NextResponse.json(
+      { error: parsed.error },
+      { status: parsed.status }
+    );
   }
 
   try {
     const upstream = await fetch(`${RAG_API_URL}/chat`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: buildProxyHeaders(req),
       body: JSON.stringify({
-        message: body.message,
-        history: body.history ?? [],
+        message: parsed.body.message,
+        history: parsed.body.history,
       }),
       // Render free tier can cold-start slowly - give it real time.
       signal: AbortSignal.timeout(45_000),
     });
+
+    if (upstream.status === 429) {
+      return NextResponse.json(
+        { reply: "Too many questions - try again in a minute." },
+        { status: 200 }
+      );
+    }
 
     if (!upstream.ok) {
       const detail = await upstream.text().catch(() => "");
